@@ -104,6 +104,29 @@ class JournalTests(unittest.TestCase):
         self.assertNotEqual(one, sample_id("a" * 64, "sheet", 2, "well", "stage"))
 
 
+class ReplayPreparationTests(unittest.TestCase):
+    def test_start_row_counts_the_header_as_csv_line_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "source.txt"
+            original.write_text("synthetic")
+            csv_path = root / "canonical.csv"
+            with csv_path.open("w", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["well_id", "stage_id", "event_time_utc", "pressure_psi",
+                                 "clean_rate_bpm", "slurry_rate_bpm", "source_sheet",
+                                 "source_row"])
+                for source_row in range(1, 4):
+                    writer.writerow(["TEST", "TEST",
+                                     f"2024-01-01T00:00:0{source_row}Z",
+                                     123, "", 10, "synthetic", source_row])
+
+            rows, _ = prepare(csv_path, original, max_rows=1, start_row=3)
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(parse(rows[0][1])["9912"], "2")
+
+
 class EndToEndTests(unittest.TestCase):
     def test_actual_tcp_sender_collector_and_replay_twice(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -147,9 +170,16 @@ class EndToEndTests(unittest.TestCase):
                             "--port", str(port), "--speed", "0",
                             "--manifest", str(root / "expected.jsonl")],
                             check=True, capture_output=True, timeout=10)
+                    checkpoint = root / "replay-checkpoint.json"
+                    for _ in range(2):
+                        subprocess.run([sys.executable, str(script_dir / "replay.py"),
+                            "--csv", str(csv_path), "--original", str(original),
+                            "--port", str(port), "--speed", "0",
+                            "--checkpoint", str(checkpoint)],
+                            check=True, capture_output=True, timeout=10)
                     journal = Journal(db)
                     try:
-                        while journal.db.execute("SELECT count(*) FROM receipts").fetchone()[0] < 6:
+                        while journal.db.execute("SELECT count(*) FROM receipts").fetchone()[0] < 9:
                             if time.monotonic() > deadline:
                                 self.fail("Collector did not journal all synthetic frames")
                             time.sleep(.05)
@@ -157,7 +187,8 @@ class EndToEndTests(unittest.TestCase):
                         envelopes = [json.loads(line) for p in paths for line in p.read_text().splitlines()]
                     finally:
                         journal.close()
-                    self.assertEqual(len(envelopes), 6)
+                    self.assertEqual(len(envelopes), 9)
+                    self.assertEqual(json.loads(checkpoint.read_text())["next_index"], 3)
                     self.assertEqual({x["fields"]["9908"] for x in envelopes}, ids)
                     self.assertTrue(all(x["parse_error"] is None for x in envelopes))
                     expected = [json.loads(line) for line in (root / "expected.jsonl").read_text().splitlines()]

@@ -56,6 +56,35 @@ python replay.py --csv data/prepared/stage1.csv \
 
 The receiver listens on `127.0.0.1:9000` and is not protected for public exposure. `--speed 10` means 10 historical seconds per wall-clock second; `--speed 0` sends without replay delays. TCP `sendall` does **not** guarantee durable receipt.
 
+To begin at a particular physical CSV line, use `--start-row`. Line 1 is the
+header, so `--start-row 5000` starts with the data on physical line 5000. Add
+`--max-rows 1` to replay only that line. Without `--max-rows`, all later rows are
+selected:
+
+```bash
+python replay.py --csv data/prepared/stage1.csv \
+  --original 'data/raw/16B(78)-32_Stage 1_Treatment Data.xlsx' \
+  --start-row 5000 --max-rows 100 --speed 0
+```
+
+For restartable replays, give the run a checkpoint file:
+
+```bash
+python replay.py --csv data/prepared/stage1.csv \
+  --original 'data/raw/16B(78)-32_Stage 1_Treatment Data.xlsx' \
+  --start-row 5000 --max-rows 100 --checkpoint spool/stage1-checkpoint.json \
+  --speed 0
+```
+
+The checkpoint advances atomically after each successful `sendall` and the next
+run skips that prefix. Reruns must use the same CSV, original, mapping version,
+`--start-row`, and `--max-rows`; the script rejects a mismatched checkpoint.
+The file records **send attempts**, not collector-committed receipts, because the
+TCP protocol has no durable acknowledgement. A crash after `sendall` but before
+the collector commits can leave a gap. Keep the collector SQLite journal and
+reconcile against the manifest if loss detection is required. Delete the
+checkpoint to replay the selected range again.
+
 ## 4. Export and inspect actual receipts
 
 ```bash
